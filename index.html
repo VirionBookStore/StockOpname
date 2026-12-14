@@ -551,32 +551,64 @@
     }
 
     window.onload = async function() {
-      const localProducts = await loadFromIDB('products');
+      toggleSoMode();
+
+      // 1. Cek sesi login PERTAMA KALI agar langsung buka Dashboard tanpa kedip layar Login
+      const savedUser = localStorage.getItem('so_user_nama');
+      const savedRole = localStorage.getItem('so_user_role');
+      if (savedUser && savedRole) {
+        masukDashboard(savedUser, savedRole, true);
+      }
+
+      // 2. Muat data lokal dari IndexedDB secara instan
+      const [localProducts, localHistory] = await Promise.all([
+        loadFromIDB('products'),
+        loadFromIDB('history')
+      ]);
+
       if (localProducts && localProducts.length > 0) {
         globalProducts = localProducts;
         rebuildProductSearchIndex();
         renderProducts(globalProducts);
+      } else if (savedUser) {
+        loadProducts(); // Hanya ambil dari server jika IndexedDB masih kosong
       }
 
-      const localHistory = await loadFromIDB('history');
       if (localHistory && localHistory.length > 0) {
         globalHistory = localHistory;
         renderHistoryList();
         updateUserFilter();
         renderHasilSO();
+      } else if (savedUser) {
+        loadOpnameHistory(); // Hanya ambil dari server jika IndexedDB masih kosong
       }
 
+      // 3. Logo dicek di latar belakang tanpa menahan tampilan
+      const cachedLogo = localStorage.getItem('so_logo_url');
+      if (cachedLogo) updateUICustomLogo(cachedLogo);
       callGasApi('getAppConfig').then(res => {
-        if(res && res.logoUrl) updateUICustomLogo(res.logoUrl);
+        if (res && res.logoUrl) {
+          localStorage.setItem('so_logo_url', res.logoUrl);
+          updateUICustomLogo(res.logoUrl);
+        }
       });
-
-      const savedUser = localStorage.getItem('so_user_nama');
-      const savedRole = localStorage.getItem('so_user_role');
-      if (savedUser && savedRole) {
-        masukDashboard(savedUser, savedRole);
-      }
-      toggleSoMode();
     };
+
+    function masukDashboard(nama, role, isAutoLogin = false) {
+      currentUserNama = nama;
+      currentUserRole = role;
+      document.getElementById('userNameText').textContent = nama;
+      document.getElementById('userRoleText').textContent = role;
+      document.getElementById('loginSection').classList.add('hidden');
+      document.getElementById('dashboardSection').classList.remove('hidden');
+      applyRoleRestrictions(role);
+
+      // Jika login manual baru, ambil data server; jika auto-login pakai data lokal IndexedDB
+      if (!isAutoLogin) {
+        loadProducts();
+        loadOpnameHistory();
+      }
+    }
 
     function updateUICustomLogo(url) {
       if(!url) return;
@@ -634,18 +666,6 @@
         ownerControls.classList.add('flex');
         switchTab('Products');
       }
-    }
-
-    function masukDashboard(nama, role) {
-      currentUserNama = nama;
-      currentUserRole = role;
-      document.getElementById('userNameText').textContent = nama;
-      document.getElementById('userRoleText').textContent = role;
-      document.getElementById('loginSection').classList.add('hidden');
-      document.getElementById('dashboardSection').classList.remove('hidden');
-      applyRoleRestrictions(role);
-      loadProducts();
-      loadOpnameHistory();
     }
 
     function handleLogin(event) {
@@ -738,7 +758,7 @@
         return;
       }
       let htmlDesktop = '', htmlMobile = '';
-      products.forEach(p => {
+      products.slice(0, 80).forEach(p => {
         const fmtHarga = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(p.harga);
         htmlDesktop += `<tr class="hover:bg-slate-50"><td class="p-3 font-semibold">${p.sku}</td><td class="p-3">${p.nama}</td><td class="p-3"><span class="px-2 py-0.5 bg-slate-100 rounded text-xs">${p.kategori}</span></td><td class="p-3 font-bold text-blue-600">${p.stok}</td><td class="p-3 text-emerald-600">${fmtHarga}</td><td class="p-3">${p.supplier}</td></tr>`;
         htmlMobile += `<div class="bg-white p-3 rounded-xl border shadow-sm text-xs space-y-1"><div class="flex justify-between"><span class="font-bold text-blue-600">${p.sku}</span><span class="bg-slate-100 px-2 py-0.5 rounded">${p.kategori}</span></div><div class="font-bold text-slate-800">${p.nama}</div><div class="grid grid-cols-2 pt-1"><div>Stok: <b class="text-blue-600">${p.stok}</b></div><div>Harga: <b class="text-emerald-600">${fmtHarga}</b></div></div></div>`;
