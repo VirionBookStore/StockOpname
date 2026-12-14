@@ -804,13 +804,20 @@
     let productSearchRequest = 0;
     const PRODUCT_SEARCH_LIMIT = 40;
 
+    const masterProductBySku = new Map();
+
     function rebuildProductSearchIndex() {
-      productSearchIndex = (globalProducts || []).map((p, idx) => ({
-        index: idx, sku: String(p.sku || p.kode || ''), nama: String(p.nama || p.namaBarang || p.name || ''),
-        stok: p.stok, harga: p.harga,
-        searchText: (String(p.sku || p.kode || '') + ' ' + String(p.nama || p.namaBarang || p.name || ''))
-          .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('id-ID')
-      }));
+      masterProductBySku.clear();
+      productSearchIndex = (globalProducts || []).map((p, idx) => {
+        const sku = String(p.sku || p.kode || '').trim().toLocaleLowerCase('id-ID');
+        if (sku) masterProductBySku.set(sku, p);
+        return {
+          index: idx, sku: String(p.sku || p.kode || ''), nama: String(p.nama || p.namaBarang || p.name || ''),
+          stok: p.stok, harga: p.harga,
+          searchText: (String(p.sku || p.kode || '') + ' ' + String(p.nama || p.namaBarang || p.name || ''))
+            .normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLocaleLowerCase('id-ID')
+        };
+      });
     }
 
     function escapeSearchHtml(value) {
@@ -1318,7 +1325,7 @@
         const aggregatedMap = {};
         filteredRaw.forEach(h => {
           const key = (h.sku || '').toString().trim().toLowerCase() || 'manual';
-          const masterProd = globalProducts.find(p => (p.sku || '').toString().trim().toLowerCase() === key);
+          const masterProd = masterProductBySku.get(key);
           const actualHarga = Number(h.harga) || (masterProd ? Number(masterProd.harga) : 0);
 
           if (!aggregatedMap[key]) {
@@ -1384,7 +1391,7 @@
         let htmlDesktop = '', htmlMobile = '';
         filteredRaw.forEach(h => {
           const key = (h.sku || '').toString().trim().toLowerCase();
-          const masterProd = globalProducts.find(p => (p.sku || '').toString().trim().toLowerCase() === key);
+          const masterProd = masterProductBySku.get(key);
           const actualHarga = Number(h.harga) || (masterProd ? Number(masterProd.harga) : 0);
           const fmtHarga = new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', maximumFractionDigits: 0 }).format(actualHarga);
           
@@ -1433,7 +1440,7 @@
         const aggregatedMap = {};
         filteredRaw.forEach(h => {
           const key = (h.sku || '').toString().trim().toLowerCase() || 'manual';
-          const masterProd = globalProducts.find(p => (p.sku || '').toString().trim().toLowerCase() === key);
+          const masterProd = masterProductBySku.get(key);
           const actualHarga = Number(h.harga) || (masterProd ? Number(masterProd.harga) : 0);
 
           if (!aggregatedMap[key]) {
@@ -1468,7 +1475,7 @@
       } else {
         filteredRaw.forEach(h => {
           const key = (h.sku || '').toString().trim().toLowerCase();
-          const masterProd = globalProducts.find(p => (p.sku || '').toString().trim().toLowerCase() === key);
+          const masterProd = masterProductBySku.get(key);
           const actualHarga = Number(h.harga) || (masterProd ? Number(masterProd.harga) : 0);
           const sys = Number(h.stokSistem) || 0;
           const fisik = Number(h.stokFisik) || 0;
