@@ -813,6 +813,11 @@
           dropdown.innerHTML = '';
           document.getElementById('selectedProductIndex').value = 'MANUAL';
           document.getElementById('isManualEntry').value = 'true';
+          document.getElementById('displayStokSistem').value = 0;
+          document.getElementById('displayHargaSatuan').value = 0;
+          document.getElementById('displaySupplier').value = 'Manual';
+          document.getElementById('inputSectionManual').classList.remove('hidden');
+          document.getElementById('opnameStokFisik').required = true;
           document.getElementById('saveOpnameBtn').classList.remove('hidden');
           return;
         }
@@ -1501,35 +1506,56 @@
         return;
       }
 
+      // 1. Jika APK memiliki AndroidBridge, simpan langsung ke folder Download HP
+      if (window.AndroidBridge && window.AndroidBridge.saveExcelBase64) {
+        const reader = new FileReader();
+        reader.onloadend = function() {
+          const base64Clean = reader.result.split(',')[1];
+          window.AndroidBridge.saveExcelBase64(base64Clean, result.fileName);
+        };
+        reader.readAsDataURL(result.blob);
+        return;
+      }
+
+      // 2. Jika ada link Google Drive, buka via window.open agar browser/WebView memicu download manager
       if (result.res && result.res.status === 'success' && result.res.downloadUrl) {
         bypassBeforeUnload = true;
-        window.location.href = result.res.downloadUrl;
+        const win = window.open(result.res.downloadUrl, '_blank');
+        if (!win) {
+          window.location.href = result.res.downloadUrl;
+        }
         setTimeout(() => { bypassBeforeUnload = false; }, 2000);
         showTopNotification("✅ Mengunduh " + result.fileName + " ke folder Download!");
       } else {
-        // Fallback jika offline
-        const url = URL.createObjectURL(result.blob);
-        const a = document.createElement('a');
-        a.href = url;
-        a.download = result.fileName;
-        document.body.appendChild(a);
-        a.click();
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
+        // 3. Fallback jika offline: gunakan Web Share API atau link download lokal
+        const fileToSave = new File([result.blob], result.fileName, {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        if (navigator.canShare && navigator.canShare({ files: [fileToSave] })) {
+          navigator.share({ files: [fileToSave], title: result.fileName }).catch(() => {});
+        } else {
+          const url = URL.createObjectURL(result.blob);
+          const a = document.createElement('a');
+          a.href = url;
+          a.download = result.fileName;
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(url);
+        }
         showTopNotification("⚠️ Offline: File dibuat lokal (" + result.fileName + ")");
       }
     }
 
     function openWhatsAppDirect(text) {
       const encoded = encodeURIComponent(text);
-      const isAndroid = /Android/i.test(navigator.userAgent);
       bypassBeforeUnload = true;
 
-      if (isAndroid) {
-        // Intent Android langsung membuka aplikasi WhatsApp tanpa ERR_UNKNOWN_URL_SCHEME
-        window.location.href = `intent://send?text=${encoded}#Intent;scheme=whatsapp;package=com.whatsapp;end`;
-      } else {
-        window.open(`https://wa.me/?text=${encoded}`, '_blank');
+      // Gunakan tautan HTTPS resmi WhatsApp agar tidak error ERR_UNKNOWN_URL_SCHEME di WebView
+      const waUrl = `https://api.whatsapp.com/send?text=${encoded}`;
+      const win = window.open(waUrl, '_blank');
+      if (!win) {
+        window.location.href = waUrl;
       }
 
       setTimeout(() => { bypassBeforeUnload = false; }, 2000);
