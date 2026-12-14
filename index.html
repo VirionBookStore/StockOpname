@@ -1499,104 +1499,67 @@
       const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
       const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
 
-      const res = await callGasApi('uploadExportExcel', {
-        base64Data: base64Str,
-        fileName: fileName
-      });
+      // File dibuat sepenuhnya di perangkat. Simpan/bagikan tidak lagi bergantung
+      // pada upload Google Drive atau koneksi GAS.
+      return { blob, base64Data: base64Str, fileName, summaryText };
+    }
 
-      return {
-        res,
-        blob,
-        fileName,
-        summaryText
-      };
+    function downloadBlobLocally(blob, fileName) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(() => URL.revokeObjectURL(url), 1500);
     }
 
     async function downloadExcel() {
       const list = getFilteredHasilData();
-      if (list.length === 0) {
+      if (!list.length) {
         showTopNotification("⚠️ Tidak ada data laporan untuk diunduh.");
         return;
       }
-
       showTopNotification("⏳ Menyiapkan file Excel (.xlsx)...");
-      const result = await generateAndUploadExcel();
-      if (result.error) {
-        showTopNotification("⚠️ " + result.error);
-        return;
-      }
+      try {
+        const result = await generateAndUploadExcel();
+        if (result.error) throw new Error(result.error);
 
-      // 1. Jika APK memiliki AndroidBridge, simpan langsung ke folder Download HP
-      if (window.AndroidBridge && window.AndroidBridge.saveExcelBase64) {
-        const reader = new FileReader();
-        reader.onloadend = function() {
-          const base64Clean = reader.result.split(',')[1];
-          window.AndroidBridge.saveExcelBase64(base64Clean, result.fileName);
-        };
-        reader.readAsDataURL(result.blob);
-        return;
-      }
-
-      // 2. Jika ada link Google Drive, buka via window.open agar browser/WebView memicu download manager
-      if (result.res && result.res.status === 'success' && result.res.downloadUrl) {
-        bypassBeforeUnload = true;
-        const win = window.open(result.res.downloadUrl, '_blank');
-        if (!win) {
-          window.location.href = result.res.downloadUrl;
+        // Android WebView mendaftarkan AndroidInterface.saveExcel(fileName, base64Data).
+        if (window.AndroidInterface && typeof window.AndroidInterface.saveExcel === 'function') {
+          window.AndroidInterface.saveExcel(result.fileName, result.base64Data);
+          showTopNotification("📁 Memilih lokasi penyimpanan Excel...");
+          return;
         }
-        setTimeout(() => { bypassBeforeUnload = false; }, 2000);
-        showTopNotification("✅ Mengunduh " + result.fileName + " ke folder Download!");
-      } else {
-        // 3. Fallback jika offline: gunakan Web Share API atau link download lokal
-        const fileToSave = new File([result.blob], result.fileName, {
-          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
-        });
-        if (navigator.canShare && navigator.canShare({ files: [fileToSave] })) {
-          navigator.share({ files: [fileToSave], title: result.fileName }).catch(() => {});
-        } else {
-          const url = URL.createObjectURL(result.blob);
-          const a = document.createElement('a');
-          a.href = url;
-          a.download = result.fileName;
-          document.body.appendChild(a);
-          a.click();
-          document.body.removeChild(a);
-          URL.revokeObjectURL(url);
-        }
-        showTopNotification("⚠️ Offline: File dibuat lokal (" + result.fileName + ")");
+
+        // Browser: unduh langsung dari Blob lokal.
+        downloadBlobLocally(result.blob, result.fileName);
+        showTopNotification("✅ File Excel berhasil disiapkan untuk diunduh.");
+      } catch (err) {
+        showTopNotification("⚠️ Gagal membuat Excel: " + (err.message || err));
       }
-    }
-
-    function openWhatsAppDirect(text) {
-      const encoded = encodeURIComponent(text);
-      bypassBeforeUnload = true;
-
-      // Gunakan tautan HTTPS resmi WhatsApp agar tidak error ERR_UNKNOWN_URL_SCHEME di WebView
-      const waUrl = `https://api.whatsapp.com/send?text=${encoded}`;
-      const win = window.open(waUrl, '_blank');
-      if (!win) {
-        window.location.href = waUrl;
-      }
-
-      setTimeout(() => { bypassBeforeUnload = false; }, 2000);
     }
 
     async function shareExcel() {
       const list = getFilteredHasilData();
-      if (list.length === 0) {
+      if (!list.length) {
         showTopNotification("⚠️ Tidak ada data laporan untuk dibagikan.");
         return;
       }
-
-      showTopNotification("⏳ Menyiapkan laporan & membuka WhatsApp...");
-      const result = await generateAndUploadExcel();
-      if (result.error) {
-        showTopNotification("⚠️ " + result.error);
-        return;
-      }
-
-      // 1. Coba Web Share API (jika browser mendukung kirim lampiran file langsung)
+      showTopNotification("⏳ Menyiapkan lampiran Excel...");
       try {
+        const result = await generateAndUploadExcel();
+        if (result.error) throw new Error(result.error);
+
+        // APK: kirim file XLSX asli melalui Android Sharesheet (termasuk WhatsApp).
+        if (window.AndroidInterface && typeof window.AndroidInterface.shareExcel === 'function') {
+          window.AndroidInterface.shareExcel(result.fileName, result.base64Data, result.summaryText);
+          showTopNotification("📤 Memilih aplikasi untuk membagikan Excel...");
+          return;
+        }
+
+        // Browser yang mendukung Web Share dapat membagikan file sebagai lampiran.
         const fileToShare = new File([result.blob], result.fileName, {
           type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
         });
@@ -1608,16 +1571,14 @@
           });
           return;
         }
+
+        // Fallback browser desktop: unduh file, bukan mengirim tautan palsu.
+        downloadBlobLocally(result.blob, result.fileName);
+        showTopNotification("ℹ️ Browser ini belum mendukung berbagi lampiran. File Excel diunduh; silakan lampirkan di WhatsApp.");
       } catch (err) {
         if (err && err.name === 'AbortError') return;
+        showTopNotification("⚠️ Gagal membagikan Excel: " + (err.message || err));
       }
-
-      // 2. Buka WhatsApp langsung di Android APK dengan ringkasan + link download Excel
-      let waMessage = result.summaryText;
-      if (result.res && result.res.status === 'success' && result.res.downloadUrl) {
-        waMessage += `\n\n📥 *Download File Excel (.xlsx):*\n${result.res.downloadUrl}`;
-      }
-      openWhatsAppDirect(waMessage);
     }
 
     function openAddModal() { document.getElementById('addModal').classList.remove('hidden'); document.getElementById('addModal').classList.add('flex'); }
