@@ -520,8 +520,9 @@
       }, 2500);
     }
 
+    let bypassBeforeUnload = false;
     window.addEventListener('beforeunload', function (e) {
-      if (currentUserNama !== '') {
+      if (!bypassBeforeUnload && currentUserNama !== '') {
         e.preventDefault();
         e.returnValue = '';
       }
@@ -1459,52 +1460,79 @@
       return wb;
     }
 
-    function triggerDownloadBlob(blob, fileName) {
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = fileName;
-      a.style.display = 'none';
-      document.body.appendChild(a);
-      a.click();
-      setTimeout(() => {
-        document.body.removeChild(a);
-        URL.revokeObjectURL(url);
-      }, 1500);
+    async function generateAndUploadExcel() {
+      const { rows, summaryText, filterTipe } = buildExcelRowsAndSummary();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const fileName = `Laporan_SO_${filterTipe}_${stamp}.xlsx`;
+
+      const wb = createExcelWorkbook(rows, 'Hasil_SO');
+      if (!wb) {
+        return { error: 'Library Excel (SheetJS) belum termuat. Periksa koneksi internet.' };
+      }
+
+      const base64Str = XLSX.write(wb, { bookType: 'xlsx', type: 'base64' });
+      const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+      const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+
+      const res = await callGasApi('uploadExportExcel', {
+        base64Data: base64Str,
+        fileName: fileName
+      });
+
+      return {
+        res,
+        blob,
+        fileName,
+        summaryText
+      };
     }
 
-    function downloadExcel() {
+    async function downloadExcel() {
       const list = getFilteredHasilData();
       if (list.length === 0) {
         showTopNotification("⚠️ Tidak ada data laporan untuk diunduh.");
         return;
       }
 
-      const { rows, filterTipe } = buildExcelRowsAndSummary();
-      const stamp = new Date().toISOString().slice(0, 10);
-      const fileName = `Laporan_SO_${filterTipe}_${stamp}.xlsx`;
-
-      const wb = createExcelWorkbook(rows, 'Hasil_SO');
-      if (wb) {
-        try {
-          const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-          const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-          triggerDownloadBlob(blob, fileName);
-          showTopNotification("✅ File Excel (.xlsx) berhasil diunduh!");
-          return;
-        } catch (e) {
-          console.error('Gagal write xlsx:', e);
-        }
+      showTopNotification("⏳ Menyiapkan file Excel (.xlsx)...");
+      const result = await generateAndUploadExcel();
+      if (result.error) {
+        showTopNotification("⚠️ " + result.error);
+        return;
       }
 
-      // Fallback jika library XLSX gagal dimuat (offline)
-      const headers = Object.keys(rows[0]);
-      const csvLines = [headers.join(',')].concat(
-        rows.map(r => headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))
-      );
-      const csvBlob = new Blob(["\ufeff" + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
-      triggerDownloadBlob(csvBlob, fileName.replace('.xlsx', '.csv'));
-      showTopNotification("✅ File laporan berhasil diunduh!");
+      if (result.res && result.res.status === 'success' && result.res.downloadUrl) {
+        bypassBeforeUnload = true;
+        window.location.href = result.res.downloadUrl;
+        setTimeout(() => { bypassBeforeUnload = false; }, 2000);
+        showTopNotification("✅ Mengunduh " + result.fileName + " ke folder Download!");
+      } else {
+        // Fallback jika offline
+        const url = URL.createObjectURL(result.blob);
+        const a = document.createElement('a');
+        a.href = url;
+        a.download = result.fileName;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+        showTopNotification("⚠️ Offline: File dibuat lokal (" + result.fileName + ")");
+      }
+    }
+
+    function openWhatsAppDirect(text) {
+      const encoded = encodeURIComponent(text);
+      const isAndroid = /Android/i.test(navigator.userAgent);
+      bypassBeforeUnload = true;
+
+      if (isAndroid) {
+        // Intent Android langsung membuka aplikasi WhatsApp tanpa ERR_UNKNOWN_URL_SCHEME
+        window.location.href = `intent://send?text=${encoded}#Intent;scheme=whatsapp;package=com.whatsapp;end`;
+      } else {
+        window.open(`https://wa.me/?text=${encoded}`, '_blank');
+      }
+
+      setTimeout(() => { bypassBeforeUnload = false; }, 2000);
     }
 
     async function shareExcel() {
@@ -1514,48 +1542,36 @@
         return;
       }
 
-      const { rows, summaryText, filterTipe } = buildExcelRowsAndSummary();
-      const stamp = new Date().toISOString().slice(0, 10);
-      const fileName = `Laporan_SO_${filterTipe}_${stamp}.xlsx`;
-
-      let fileToShare = null;
-      let fileBlob = null;
-      const wb = createExcelWorkbook(rows, 'Hasil_SO');
-
-      if (wb) {
-        const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
-        fileBlob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-        try {
-          fileToShare = new File([fileBlob], fileName, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
-        } catch (e) {}
+      showTopNotification("⏳ Menyiapkan laporan & membuka WhatsApp...");
+      const result = await generateAndUploadExcel();
+      if (result.error) {
+        showTopNotification("⚠️ " + result.error);
+        return;
       }
 
-      // 1. Coba Web Share API (jika browser mendukung kirim file langsung ke WhatsApp)
-      if (fileToShare && navigator.canShare && navigator.canShare({ files: [fileToShare] })) {
-        try {
+      // 1. Coba Web Share API (jika browser mendukung kirim lampiran file langsung)
+      try {
+        const fileToShare = new File([result.blob], result.fileName, {
+          type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet'
+        });
+        if (navigator.canShare && navigator.canShare({ files: [fileToShare] })) {
           await navigator.share({
             title: 'Laporan Virion SO',
-            text: summaryText,
+            text: result.summaryText,
             files: [fileToShare]
           });
           return;
-        } catch (err) {
-          if (err && err.name === 'AbortError') return;
         }
+      } catch (err) {
+        if (err && err.name === 'AbortError') return;
       }
 
-      // 2. Fallback untuk Android WebView APK & Desktop:
-      // Unduh file Excel terlebih dahulu lalu buka WhatsApp dengan ringkasan laporan
-      if (fileBlob) {
-        triggerDownloadBlob(fileBlob, fileName);
+      // 2. Buka WhatsApp langsung di Android APK dengan ringkasan + link download Excel
+      let waMessage = result.summaryText;
+      if (result.res && result.res.status === 'success' && result.res.downloadUrl) {
+        waMessage += `\n\n📥 *Download File Excel (.xlsx):*\n${result.res.downloadUrl}`;
       }
-
-      const waMessage = summaryText + `\n\n_(File ${fileName} sudah otomatis terunduh di perangkat, silakan lampirkan jika diperlukan)_`;
-      const waUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(waMessage)}`;
-      showTopNotification("📤 Membuka WhatsApp & mengunduh Excel...");
-      setTimeout(() => {
-        window.open(waUrl, '_blank');
-      }, 400);
+      openWhatsAppDirect(waMessage);
     }
 
     function openAddModal() { document.getElementById('addModal').classList.remove('hidden'); document.getElementById('addModal').classList.add('flex'); }
