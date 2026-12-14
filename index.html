@@ -6,6 +6,7 @@
   <title>Aplikasi Virion SO</title>
   <script src="https://cdn.tailwindcss.com"></script>
   <script src="https://unpkg.com/html5-qrcode" type="text/javascript"></script>
+  <script src="https://cdn.sheetjs.com/xlsx-0.20.3/package/dist/xlsx.full.min.js"></script>
 </head>
 <body class="bg-slate-100 min-h-screen flex flex-col font-sans">
 
@@ -809,9 +810,9 @@
         if (!matches.length) {
           dropdown.classList.add('hidden');
           dropdown.innerHTML = '';
-          // Jangan mengubah mode menjadi manual hanya karena pencarian belum cocok.
-          document.getElementById('selectedProductIndex').value = '';
-          document.getElementById('isManualEntry').value = 'false';
+          document.getElementById('selectedProductIndex').value = 'MANUAL';
+          document.getElementById('isManualEntry').value = 'true';
+          document.getElementById('saveOpnameBtn').classList.remove('hidden');
           return;
         }
 
@@ -1363,15 +1364,18 @@
       }
     }
 
-    function generateCSV() {
+    function buildExcelRowsAndSummary() {
       const filterTipeEl = document.getElementById('filterTipe');
       const filterTipe = filterTipeEl ? filterTipeEl.value : 'detail';
       const filteredRaw = getFilteredHasilData();
+      const userFilter = document.getElementById('filterUser') ? document.getElementById('filterUser').value : 'ALL';
+      const sesiFilter = document.getElementById('filterSesi') ? document.getElementById('filterSesi').value : 'ALL';
+
+      let rows = [];
+      let totalItem = 0, totalSistem = 0, totalFisik = 0, totalSelisih = 0;
 
       if (filterTipe === 'rekap') {
-        let csv = 'SKU,Nama Barang,Harga,Stok Sistem,Stok Fisik Total,Selisih\n';
         const aggregatedMap = {};
-        
         filteredRaw.forEach(h => {
           const key = (h.sku || '').toString().trim().toLowerCase() || 'manual';
           const masterProd = globalProducts.find(p => (p.sku || '').toString().trim().toLowerCase() === key);
@@ -1393,42 +1397,80 @@
 
         Object.values(aggregatedMap).forEach(item => {
           const selisih = item.stokFisikTotal - item.stokSistem;
-          let row = [
-            `"${item.sku}"`,
-            `"${item.namaBarang}"`,
-            `"${item.harga}"`,
-            `"${item.stokSistem}"`,
-            `"${item.stokFisikTotal}"`,
-            `"${selisih}"`
-          ];
-          csv += row.join(',') + '\n';
+          totalItem++;
+          totalSistem += item.stokSistem;
+          totalFisik += item.stokFisikTotal;
+          totalSelisih += selisih;
+          rows.push({
+            'SKU': item.sku,
+            'Nama Barang': item.namaBarang,
+            'Harga': item.harga,
+            'Stok Sistem': item.stokSistem,
+            'Stok Fisik Total': item.stokFisikTotal,
+            'Selisih': selisih
+          });
         });
-        return csv;
-
       } else {
-        let csv = 'Waktu,Sesi,Petugas,SKU,Nama Barang,Stok Sistem,Stok Fisik,Selisih,Harga,Supplier,Keterangan\n';
         filteredRaw.forEach(h => {
           const key = (h.sku || '').toString().trim().toLowerCase();
           const masterProd = globalProducts.find(p => (p.sku || '').toString().trim().toLowerCase() === key);
           const actualHarga = Number(h.harga) || (masterProd ? Number(masterProd.harga) : 0);
+          const sys = Number(h.stokSistem) || 0;
+          const fisik = Number(h.stokFisik) || 0;
+          const sel = Number(h.selisih) || (fisik - sys);
 
-          let row = [
-            `"${h.waktu}"`,
-            `"${h.judulSesi}"`,
-            `"${h.petugas}"`,
-            `"${h.sku}"`,
-            `"${h.namaBarang}"`,
-            `"${h.stokSistem}"`,
-            `"${h.stokFisik}"`,
-            `"${h.selisih}"`,
-            `"${actualHarga}"`,
-            `"${h.supplier || '-'}"`,
-            `"${h.keterangan || '-'}"`
-          ];
-          csv += row.join(',') + '\n';
+          totalItem++;
+          totalSistem += sys;
+          totalFisik += fisik;
+          totalSelisih += sel;
+          rows.push({
+            'Waktu': h.waktu || '-',
+            'Sesi': h.judulSesi || '-',
+            'Petugas': h.petugas || '-',
+            'SKU': h.sku || '-',
+            'Nama Barang': h.namaBarang || '-',
+            'Stok Sistem': sys,
+            'Stok Fisik': fisik,
+            'Selisih': sel,
+            'Harga': actualHarga,
+            'Supplier': h.supplier || '-',
+            'Keterangan': h.keterangan || '-'
+          });
         });
-        return csv;
       }
+
+      const summaryText =
+        `*LAPORAN HASIL STOCK OPNAME (VIRION SO)*\n` +
+        `Tipe: ${filterTipe === 'rekap' ? 'Rekap Barang' : 'Detail Riwayat'}\n` +
+        `User: ${userFilter === 'ALL' ? 'Semua User' : userFilter} | Sesi: ${sesiFilter === 'ALL' ? 'Semua Sesi' : sesiFilter}\n` +
+        `Total Baris/SKU: ${totalItem}\n` +
+        `Total Stok Sistem: ${totalSistem}\n` +
+        `Total Stok Fisik: ${totalFisik}\n` +
+        `Total Selisih: ${totalSelisih >= 0 ? '+' + totalSelisih : totalSelisih}`;
+
+      return { rows, summaryText, filterTipe };
+    }
+
+    function createExcelWorkbook(rows, sheetName) {
+      if (typeof XLSX === 'undefined') return null;
+      const ws = XLSX.utils.json_to_sheet(rows);
+      const wb = XLSX.utils.book_new();
+      XLSX.utils.book_append_sheet(wb, ws, sheetName);
+      return wb;
+    }
+
+    function triggerDownloadBlob(blob, fileName) {
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = fileName;
+      a.style.display = 'none';
+      document.body.appendChild(a);
+      a.click();
+      setTimeout(() => {
+        document.body.removeChild(a);
+        URL.revokeObjectURL(url);
+      }, 1500);
     }
 
     function downloadExcel() {
@@ -1437,18 +1479,32 @@
         showTopNotification("⚠️ Tidak ada data laporan untuk diunduh.");
         return;
       }
-      
-      const csv = generateCSV();
-      const blob = new Blob(["\ufeff" + csv], { type: 'text/csv;charset=utf-8;' }); 
-      const url = URL.createObjectURL(blob);
-      
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `Laporan_SO_${new Date().getTime()}.csv`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
+
+      const { rows, filterTipe } = buildExcelRowsAndSummary();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const fileName = `Laporan_SO_${filterTipe}_${stamp}.xlsx`;
+
+      const wb = createExcelWorkbook(rows, 'Hasil_SO');
+      if (wb) {
+        try {
+          const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+          const blob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+          triggerDownloadBlob(blob, fileName);
+          showTopNotification("✅ File Excel (.xlsx) berhasil diunduh!");
+          return;
+        } catch (e) {
+          console.error('Gagal write xlsx:', e);
+        }
+      }
+
+      // Fallback jika library XLSX gagal dimuat (offline)
+      const headers = Object.keys(rows[0]);
+      const csvLines = [headers.join(',')].concat(
+        rows.map(r => headers.map(h => `"${String(r[h] ?? '').replace(/"/g, '""')}"`).join(','))
+      );
+      const csvBlob = new Blob(["\ufeff" + csvLines.join('\n')], { type: 'text/csv;charset=utf-8;' });
+      triggerDownloadBlob(csvBlob, fileName.replace('.xlsx', '.csv'));
+      showTopNotification("✅ File laporan berhasil diunduh!");
     }
 
     async function shareExcel() {
@@ -1457,26 +1513,49 @@
         showTopNotification("⚠️ Tidak ada data laporan untuk dibagikan.");
         return;
       }
-      
-      const csv = generateCSV();
-      const blob = new Blob(["\ufeff" + csv], { type: 'text/csv;charset=utf-8;' });
-      const fileName = `Laporan_SO_${new Date().getTime()}.csv`;
-      const file = new File([blob], fileName, { type: 'text/csv' });
 
-      if (navigator.canShare && navigator.canShare({ files: [file] })) {
+      const { rows, summaryText, filterTipe } = buildExcelRowsAndSummary();
+      const stamp = new Date().toISOString().slice(0, 10);
+      const fileName = `Laporan_SO_${filterTipe}_${stamp}.xlsx`;
+
+      let fileToShare = null;
+      let fileBlob = null;
+      const wb = createExcelWorkbook(rows, 'Hasil_SO');
+
+      if (wb) {
+        const wbout = XLSX.write(wb, { bookType: 'xlsx', type: 'array' });
+        fileBlob = new Blob([wbout], { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        try {
+          fileToShare = new File([fileBlob], fileName, { type: 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet' });
+        } catch (e) {}
+      }
+
+      // 1. Coba Web Share API (jika browser mendukung kirim file langsung ke WhatsApp)
+      if (fileToShare && navigator.canShare && navigator.canShare({ files: [fileToShare] })) {
         try {
           await navigator.share({
-            title: 'Laporan SO Virion',
-            text: 'Berikut adalah file laporan Stock Opname hasil filter.',
-            files: [file]
+            title: 'Laporan Virion SO',
+            text: summaryText,
+            files: [fileToShare]
           });
+          return;
         } catch (err) {
-          console.log('Share dibatalkan oleh user', err);
+          if (err && err.name === 'AbortError') return;
         }
-      } else {
-        showTopNotification("Browser tidak mendukung share langsung. File diunduh.");
-        downloadExcel();
       }
+
+      // 2. Fallback untuk Android WebView APK & Desktop:
+      // Unduh file Excel terlebih dahulu lalu buka WhatsApp dengan ringkasan laporan
+      if (fileBlob) {
+        triggerDownloadBlob(fileBlob, fileName);
+      }
+
+      const waMessage = summaryText + `\n\n_(File ${fileName} sudah otomatis terunduh di perangkat, silakan lampirkan jika diperlukan)_`;
+      const waUrl = `https://api.whatsapp.com/send?text=${encodeURIComponent(waMessage)}`;
+      showTopNotification("📤 Membuka WhatsApp & mengunduh Excel...");
+      setTimeout(() => {
+        window.open(waUrl, '_blank');
+      }, 400);
     }
 
     function openAddModal() { document.getElementById('addModal').classList.remove('hidden'); document.getElementById('addModal').classList.add('flex'); }
