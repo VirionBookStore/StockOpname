@@ -382,15 +382,45 @@
     async function saveToIDB(storeName, dataArray) {
       try {
         const db = await initIndexedDB();
-        const tx = db.transaction(storeName, 'readwrite');
-        const store = tx.objectStore(storeName);
-        await store.clear();
-        if (Array.isArray(dataArray)) {
-          dataArray.forEach(item => store.put(item));
-        }
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction(storeName, 'readwrite');
+          const store = tx.objectStore(storeName);
+          store.clear();
+          if (Array.isArray(dataArray)) dataArray.forEach(item => store.put(item));
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error('Transaksi IndexedDB dibatalkan'));
+        });
       } catch (err) {
         console.error("Gagal simpan ke IndexedDB:", err);
       }
+    }
+
+    // Tambah satu hasil SO tanpa menghapus dan menulis ulang seluruh riwayat.
+    async function appendHistoryToIDB(record) {
+      try {
+        const db = await initIndexedDB();
+        await new Promise((resolve, reject) => {
+          const tx = db.transaction('history', 'readwrite');
+          tx.objectStore('history').add(record);
+          tx.oncomplete = resolve;
+          tx.onerror = () => reject(tx.error);
+          tx.onabort = () => reject(tx.error || new Error('Transaksi IndexedDB dibatalkan'));
+        });
+      } catch (err) {
+        console.error("Gagal menambahkan riwayat ke IndexedDB:", err);
+      }
+    }
+
+    let historyQtyBySku = new Map();
+    function rebuildHistorySkuTotals() {
+      const totals = new Map();
+      (globalHistory || []).forEach(h => {
+        const key = String(h.sku || '').trim().toLocaleLowerCase('id-ID');
+        if (!key) return;
+        totals.set(key, (totals.get(key) || 0) + (Number(h.stokFisik) || 0));
+      });
+      historyQtyBySku = totals;
     }
 
     async function loadFromIDB(storeName) {
@@ -443,6 +473,7 @@
       const histRes = await callGasApi('getHistory');
       if (histRes && histRes.status === 'success') {
         globalHistory = histRes.data || [];
+        rebuildHistorySkuTotals();
         await saveToIDB('history', globalHistory);
         renderHistoryList();
         updateUserFilter();
@@ -576,6 +607,7 @@
 
       if (localHistory && localHistory.length > 0) {
         globalHistory = localHistory;
+        rebuildHistorySkuTotals();
         renderHistoryList();
         updateUserFilter();
         renderHasilSO();
@@ -981,14 +1013,8 @@
       }
       if (!skuVal) return 0;
 
-      const targetSku = skuVal.toLowerCase().trim();
-      let totalSebelumnya = 0;
-      globalHistory.forEach(h => {
-        if ((h.sku || '').toString().toLowerCase().trim() === targetSku) {
-          totalSebelumnya += Number(h.stokFisik) || 0;
-        }
-      });
-      return totalSebelumnya;
+      const targetSku = skuVal.toLocaleLowerCase('id-ID').trim();
+      return historyQtyBySku.get(targetSku) || 0;
     }
 
     function calculateVariance() {
@@ -1081,7 +1107,9 @@
       };
 
       globalHistory.unshift(localRecord);
-      saveToIDB('history', globalHistory);
+      historyQtyBySku.set(String(skuVal).trim().toLocaleLowerCase('id-ID'),
+        (historyQtyBySku.get(String(skuVal).trim().toLocaleLowerCase('id-ID')) || 0) + stokFisikVal);
+      appendHistoryToIDB(localRecord);
 
       renderHistoryList();
       updateUserFilter(); 
@@ -1111,6 +1139,7 @@
       callGasApi('getHistory').then(response => {
         if (response && response.status === 'success') {
           globalHistory = response.data || [];
+          rebuildHistorySkuTotals();
           saveToIDB('history', globalHistory);
           renderHistoryList();
           updateUserFilter();
